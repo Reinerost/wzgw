@@ -69,6 +69,7 @@ static struct mqtt_message_queue mqtt_receive_queue;
 
 static bool mqtt_library_initialized = false;
 static bool mqtt_connected = false;
+static bool mqtt_connecting = false;
 
 static time_t mqtt_next_reconnect = 0;
 
@@ -195,8 +196,8 @@ int mqtt_init(const struct mqtt_config *config)
             mosquitto_strerror(result));
         return -1;
     }
-    
-    mqtt_schedule_reconnect();
+
+    mqtt_connecting = true;
     
     log_info(
         "MQTT-Client initialisiert: Broker=%s:%u, Client-ID='%s'",
@@ -225,6 +226,7 @@ void mqtt_close(void)
 
     mqtt_configuration = NULL;
     mqtt_connected = false;
+    mqtt_connecting = false;
     mqtt_next_reconnect = 0;
 
     memset(
@@ -249,17 +251,26 @@ void mqtt_poll(void)
         0,
         1);
 
-    if (result == MOSQ_ERR_SUCCESS && mqtt_connected)
-        return;
-
     if (result != MOSQ_ERR_SUCCESS &&
         result != MOSQ_ERR_NO_CONN &&
-        result != MOSQ_ERR_CONN_LOST) {
+        result != MOSQ_ERR_CONN_LOST &&
+        result != MOSQ_ERR_CONN_REFUSED) {
 
         log_error(
             "Fehler bei der MQTT-Verarbeitung: %s",
             mosquitto_strerror(result));
     }
+
+    if (mqtt_connected)
+        return;
+
+    /*
+     * Ein asynchroner Verbindungsaufbau läuft bereits.
+     * mosquitto_loop() weiter aufrufen, aber keinen zweiten
+     * Reconnect starten.
+     */
+    if (mqtt_connecting)
+        return;
 
     current_time = time(NULL);
 
@@ -272,14 +283,15 @@ void mqtt_poll(void)
     result = mosquitto_reconnect_async(mqtt_client);
 
     if (result == MOSQ_ERR_SUCCESS) {
+        mqtt_connecting = true;
         log_info("Erneuter MQTT-Verbindungsaufbau gestartet");
     } else {
         log_error(
             "MQTT-Verbindungsaufbau konnte nicht gestartet werden: %s",
             mosquitto_strerror(result));
-    }
 
-    mqtt_schedule_reconnect();
+        mqtt_schedule_reconnect();
+    }
 }
 
 int mqtt_publish(
@@ -678,6 +690,8 @@ static void mqtt_on_connect(
 
     (void)userdata;
 
+    mqtt_connecting = false;
+
     if (result != 0) {
         mqtt_connected = false;
 
@@ -729,6 +743,7 @@ static void mqtt_on_disconnect(
     (void)userdata;
 
     mqtt_connected = false;
+    mqtt_connecting = false;
 
     if (result == 0) {
         log_info("MQTT-Verbindung getrennt");
