@@ -70,6 +70,7 @@ static struct mqtt_message_queue mqtt_receive_queue;
 static bool mqtt_library_initialized = false;
 static bool mqtt_connected = false;
 static bool mqtt_connecting = false;
+static bool mqtt_callback_handled = false;
 
 static time_t mqtt_next_reconnect = 0;
 
@@ -227,6 +228,7 @@ void mqtt_close(void)
     mqtt_configuration = NULL;
     mqtt_connected = false;
     mqtt_connecting = false;
+    mqtt_callback_handled = false;
     mqtt_next_reconnect = 0;
 
     memset(
@@ -240,47 +242,42 @@ void mqtt_close(void)
 
 void mqtt_poll(void)
 {
-    time_t current_time;
+    struct timespec now;
     int result;
+    int saved_errno;
 
     if (mqtt_client == NULL)
         return;
 
-    result = mosquitto_loop(
-        mqtt_client,
-        0,
-        1);
+    if (mqtt_connected || mqtt_connecting) {
+        mqtt_callback_handled = false;
 
-    if (result != MOSQ_ERR_SUCCESS &&
-        result != MOSQ_ERR_NO_CONN &&
-        result != MOSQ_ERR_CONN_LOST &&
-        result != MOSQ_ERR_CONN_REFUSED) {
+        result = mosquitto_loop(mqtt_client, 0, 1);
+        saved_errno = errno;
 
-        log_error(
-            "Fehler bei der MQTT-Verarbeitung: %s",
-            mosquitto_strerror(result));
+        if (result != MOSQ_ERR_SUCCESS && !mqtt_callback_handled) {
+            log_error(
+                "Fehler bei der MQTT-Verarbeitung: %s",
+                result == MOSQ_ERR_ERRNO ? strerror(saved_errno) :
+                mosquitto_strerror(result));
+
+            mqtt_connected = false;
+            mqtt_connecting = false;
+            mqtt_schedule_reconnect();
+        }
     }
 
-    if (mqtt_connected)
+    if (mqtt_connected || mqtt_connecting)
         return;
 
-    /*
-     * Ein asynchroner Verbindungsaufbau läuft bereits.
-     * mosquitto_loop() weiter aufrufen, aber keinen zweiten
-     * Reconnect starten.
-     */
-    if (mqtt_connecting)
+    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
         return;
 
-    current_time = time(NULL);
-
-    if (current_time == (time_t)-1)
-        return;
-
-    if (current_time < mqtt_next_reconnect)
+    if (now.tv_sec < mqtt_next_reconnect)
         return;
 
     result = mosquitto_reconnect_async(mqtt_client);
+    saved_errno = errno;
 
     if (result == MOSQ_ERR_SUCCESS) {
         mqtt_connecting = true;
@@ -288,11 +285,13 @@ void mqtt_poll(void)
     } else {
         log_error(
             "MQTT-Verbindungsaufbau konnte nicht gestartet werden: %s",
+            result == MOSQ_ERR_ERRNO ? strerror(saved_errno) :
             mosquitto_strerror(result));
 
         mqtt_schedule_reconnect();
     }
 }
+
 
 int mqtt_publish(
     uint16_t id,
@@ -308,10 +307,8 @@ int mqtt_publish(
         return -1;
     }
 
-    if (!mqtt_connected) {
-        log_error("Keine Verbindung zum MQTT-Broker");
+    if (!mqtt_connected)
         return -1;
-    }
 
     if (id > CAN_SFF_MASK) {
         log_error(
@@ -666,17 +663,14 @@ static int mqtt_queue_pop(struct mqtt_message *message)
 
 static void mqtt_schedule_reconnect(void)
 {
-    time_t current_time;
+    struct timespec now;
 
-    current_time = time(NULL);
-
-    if (current_time == (time_t)-1) {
+    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) {
         mqtt_next_reconnect = 0;
         return;
     }
 
-    mqtt_next_reconnect =
-        current_time + MQTT_RECONNECT_DELAY_SECONDS;
+    mqtt_next_reconnect = now.tv_sec + MQTT_RECONNECT_DELAY_SECONDS;
 }
 
 
@@ -693,6 +687,7 @@ static void mqtt_on_connect(
     mqtt_connecting = false;
 
     if (result != 0) {
+        mqtt_callback_handled = true;
         mqtt_connected = false;
 
         log_error(
@@ -739,20 +734,23 @@ static void mqtt_on_disconnect(
     void *userdata,
     int result)
 {
+    int saved_errno = errno;
+
     (void)client;
     (void)userdata;
 
+    mqtt_callback_handled = true;
     mqtt_connected = false;
     mqtt_connecting = false;
 
     if (result == 0) {
         log_info("MQTT-Verbindung getrennt");
-        return;
+    } else {
+        log_error(
+            "MQTT-Verbindung unerwartet getrennt: %s",
+            result == MOSQ_ERR_ERRNO ? strerror(saved_errno) :
+            mosquitto_strerror(result));
     }
-
-    log_error(
-        "MQTT-Verbindung unerwartet getrennt: %s",
-        mosquitto_strerror(result));
 
     mqtt_schedule_reconnect();
 }
