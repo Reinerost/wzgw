@@ -1,9 +1,9 @@
 include $(TOPDIR)/rules.mk
 PKG_NAME:=wzgw
-PKG_VERSION:=0.9.2
+PKG_VERSION:=1.0.1
 PKG_RELEASE:=1
 
-SOURCE_DIR:=/home/elux/Downloads/OpenWRT/wzgw
+SOURCE_DIR:=$(CURDIR)/openwrt
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)
 
 
@@ -13,7 +13,7 @@ define Package/wzgw
   SECTION:=utils
   CATEGORY:=Utilities
   TITLE:=Can MQTT Gateway for IOT
-  DEPENDS:=+libuci +libmosquitto +libnl-core +libnl-route +kmod-can +kmod-can-raw +kmod-can-mcp251x
+  DEPENDS:=+libuci +libmosquitto-ssl +kmod-can +kmod-can-raw +kmod-can-mcp251x
 endef
 
 define Package/wzgw/description
@@ -38,9 +38,7 @@ define Build/Compile
 		-o $(PKG_BUILD_DIR)/wzgw \
 		$(TARGET_LDFLAGS) \
 		-lmosquitto \
-		-luci \
-		-lnl-route-3 \
-		-lnl-3
+		-luci
 endef
 
 define Package/wzgw/install
