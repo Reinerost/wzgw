@@ -35,6 +35,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include "config.h"
@@ -47,6 +48,7 @@
 
 #define CAN_INVALID_FD       (-1)
 #define CAN_NETLINK_BUFFER   4096U
+#define CAN_NETLINK_TIMEOUT  2
 
 
 /******************************************************************************
@@ -511,6 +513,7 @@ static int netlink_send_request(
     struct nlmsghdr *request)
 {
     char receive_buffer[CAN_NETLINK_BUFFER];
+    const struct timeval timeout = { CAN_NETLINK_TIMEOUT, 0 };
     struct sockaddr_nl address;
     struct nlmsghdr *response;
     struct nlmsgerr *error_message;
@@ -522,6 +525,15 @@ static int netlink_send_request(
     if (fd < 0) {
         log_error(
             "Route-Netlink-Socket konnte nicht geöffnet werden: %m");
+        return -1;
+    }
+
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO,
+                   &timeout, sizeof(timeout)) < 0 ||
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO,
+                   &timeout, sizeof(timeout)) < 0) {
+        log_error("CAN-Netlink-Timeout konnte nicht gesetzt werden: %m");
+        close(fd);
         return -1;
     }
 
@@ -563,6 +575,12 @@ static int netlink_send_request(
 
         if (response->nlmsg_type != NLMSG_ERROR)
             continue;
+
+        if (response->nlmsg_len < NLMSG_LENGTH(sizeof(*error_message))) {
+            log_error("Unvollständige CAN-Netlink-Bestätigung");
+            close(fd);
+            return -1;
+        }
 
         error_message = (struct nlmsgerr *)NLMSG_DATA(response);
 
@@ -659,10 +677,10 @@ int can_receive(uint16_t *id, uint8_t *data, uint8_t *length)
         return -1;
     }
 
-    if (can_fd == CAN_INVALID_FD) {
-        log_error("CAN-Modul ist nicht initialisiert");
+    /* Ein geschlossenes Interface wird durch die CAN-Überwachung
+     * wiederhergestellt. Keine Fehlermeldung bei jedem Poll erzeugen. */
+    if (can_fd == CAN_INVALID_FD)
         return -1;
-    }
 
     for (;;) {
         received = read(

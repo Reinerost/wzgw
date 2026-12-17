@@ -155,8 +155,6 @@ static int app_reload(struct app_config *config)
 
     *config = new_config;
     
-    log_set_level(config->daemon.loglevel);
-    
     log_info("Konfiguration neu geladen");
 
     return 0;
@@ -287,17 +285,12 @@ static void app_check_can_bus(void)
     if (can_bus_timeout_count < UINT32_MAX)
         can_bus_timeout_count++;
 
-    if (can_bus_timeout_count >= CAN_FAILED_TIMEOUT_COUNT) {
-        if (can_bus_state != CAN_BUS_FAILED) {
-            can_bus_state = CAN_BUS_FAILED;
-
-            log_error(
-                "CAN-Kommunikation dauerhaft ausgefallen "
-                "(Timeouts: %u)",
-                (unsigned int)can_bus_timeout_count);
-        }
-
-        return;
+    if (can_bus_timeout_count == CAN_FAILED_TIMEOUT_COUNT) {
+        log_error(
+            "CAN-Kommunikation längerfristig ausgefallen; "
+            "Wiederherstellungsversuche werden fortgesetzt "
+            "(Timeouts: %u)",
+            (unsigned int)can_bus_timeout_count);
     }
 
     if (can_bus_timeout_count >= CAN_RESTART_TIMEOUT_COUNT) {
@@ -323,19 +316,12 @@ static void app_check_can_bus(void)
 static void app_handle_can_bus_state(const struct app_config *config)
 {
     struct timespec now;
+    int result;
 
     if (can_bus_state != CAN_BUS_RESTARTING)
         return;
 
-    if (app_restart_can(config) < 0) {
-        can_bus_state = CAN_BUS_FAILED;
-
-        log_error(
-            "Automatische Wiederherstellung der "
-            "CAN-Kommunikation fehlgeschlagen");
-
-        return;
-    }
+    result = app_restart_can(config);
 
     if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) {
         log_error(
@@ -350,6 +336,16 @@ static void app_handle_can_bus_state(const struct app_config *config)
      * Überwachungsintervall Zeit für ein Telegramm.
      */
     last_can_rx_time = now;
+
+    if (result < 0) {
+        can_bus_state = CAN_BUS_FAILED;
+        log_error(
+            "Automatische Wiederherstellung der CAN-Kommunikation "
+            "fehlgeschlagen; erneuter Versuch in %u Sekunden",
+            CAN_RX_TIMEOUT_SECONDS);
+        return;
+    }
+
     can_bus_state = CAN_BUS_RECOVERING;
 
     log_info(
