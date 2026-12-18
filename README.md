@@ -11,10 +11,10 @@ The software was developed for **OpenWrt** and runs as a background daemon. Its 
 * MQTT communication using libmosquitto
 * Configuration through OpenWrt UCI
 * Syslog logging
-* Automatic MQTT reconnection
+* Automatic MQTT reconnection with retry scheduling based on a monotonic clock
 * CAN bus monitoring
-* Automatic CAN interface recovery
-* Configuration reload using `SIGHUP`
+* Automatic CAN interface recovery with repeated recovery attempts
+* Configuration reload using `SIGHUP` (not all interface settings are reapplied at runtime)
 * Configurable hexadecimal or decimal CAN identifiers
 * Configurable hexadecimal or decimal payload representation
 * Low CPU and memory requirements
@@ -38,13 +38,58 @@ The MCP2515 is connected through SPI and is exposed by the Linux kernel as a Soc
 The target system uses OpenWrt and requires, among others:
 
 * SocketCAN
-* libmosquitto
-* libuci
+* `libmosquitto-ssl` (OpenWrt package)
+* `libuci`
 * `kmod-can`
 * `kmod-can-raw`
 * `kmod-can-mcp251x`
 
 `can-utils` is recommended for testing and diagnostics.
+
+CAN interface configuration uses the Linux rtnetlink API directly and does not require the external libnl library.
+
+## Prebuilt Packages
+
+Prebuilt IPK packages and their SHA256 checksums are available in the [packages](packages/) directory.
+
+Version 1.0.1-r1 was successfully built using the official OpenWrt 24.10.8 SDK for `sunxi/cortexa7` (`arm_cortex-a7_neon-vfpv4`). Runtime validation on this release is still pending.
+
+Download the IPK and its corresponding checksum file, then verify the package on the development computer:
+
+```sh
+sha256sum -c wzgw_1.0.1-r1_arm_cortex-a7_neon-vfpv4.ipk.sha256
+```
+
+Copy the IPK to the target system and install it:
+
+```sh
+opkg update
+opkg install /tmp/wzgw_1.0.1-r1_arm_cortex-a7_neon-vfpv4.ipk
+```
+
+Use package repositories matching the installed OpenWrt release, particularly for kernel module dependencies. The CAN controller must also be enabled in the target device tree.
+
+## Building from Source
+
+Download and extract the official OpenWrt SDK matching the target release and architecture. For the Orange Pi Zero running OpenWrt 24.10.8, use the [sunxi/cortexa7 SDK](https://downloads.openwrt.org/releases/24.10.8/targets/sunxi/cortexa7/).
+
+From the SDK root directory:
+
+```sh
+git clone https://github.com/Reinerost/wzgw.git package/wzgw
+./scripts/feeds update -a
+./scripts/feeds install -a
+make menuconfig
+```
+
+Under **Global build settings**, disable the automatic selection of all packages if desired. Select `wzgw` as a module (`M`) under **Utilities**, save the configuration and build the package:
+
+```sh
+make package/wzgw/compile V=s
+find bin/ -name 'wzgw*.ipk'
+```
+
+The package Makefile uses the source files and configuration files from the repository's `openwrt/` directory. No machine-specific source path is required.
 
 ## System Overview
 
@@ -72,6 +117,19 @@ The target system uses OpenWrt and requires, among others:
                          CAN Bus
 ```
 
+
+## Version History
+
+### 1.0.1
+
+* Prevent overlapping asynchronous MQTT reconnection attempts.
+* Improve MQTT error handling and reconnect scheduling.
+* Eliminate duplicate MQTT error messages.
+* Continue automatic CAN recovery attempts after repeated failures.
+* Harden rtnetlink handling with socket timeouts and response length validation.
+* Remove unnecessary libnl dependencies.
+* Make the OpenWrt package build independent of local source paths.
+* Add a prebuilt IPK for OpenWrt 24.10.8 (sunxi/cortexa7).
 
 ## License
 
