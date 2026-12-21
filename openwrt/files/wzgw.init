@@ -26,5 +26,10 @@ start_service()
 reload_service()
 {
     # Konfiguration neu einlesen
-    procd_send_signal wzgw HUP
+    procd_send_signal wzgw "*" HUP
 } 
+
+service_triggers()
+{
+    procd_add_reload_trigger "wzgw"
+}

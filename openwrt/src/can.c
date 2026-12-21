@@ -29,6 +29,7 @@
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <net/if.h>
+#include <net/if_arp.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -225,6 +226,7 @@ static int can_set_interface_up(
     bool up)
 {
     struct ifreq request;
+    struct ifreq hardware;
     int control_fd;
 
     control_fd = socket(AF_INET, SOCK_DGRAM, 0);
@@ -247,6 +249,15 @@ static int can_set_interface_up(
             "Status der CAN-Schnittstelle '%s' konnte "
             "nicht gelesen werden: %m",
             interface_name);
+        close(control_fd);
+        return -1;
+    }
+
+    hardware = request;
+    if (ioctl(control_fd, SIOCGIFHWADDR, &hardware) < 0 ||
+        hardware.ifr_hwaddr.sa_family != ARPHRD_CAN) {
+        log_error("Schnittstelle '%s' ist keine CAN-Schnittstelle",
+                  interface_name);
         close(control_fd);
         return -1;
     }

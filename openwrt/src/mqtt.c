@@ -195,6 +195,7 @@ int mqtt_init(const struct mqtt_config *config)
         log_error(
             "MQTT-Verbindungsaufbau konnte nicht gestartet werden: %s",
             mosquitto_strerror(result));
+        mqtt_close();
         return -1;
     }
 

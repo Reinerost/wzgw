@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <stdbool.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <unistd.h>
 #include <stdint.h>
@@ -121,43 +122,118 @@ static int app_init(struct app_config *config)
 }
 
 
+static bool can_config_changed(
+    const struct can_config *old_config,
+    const struct can_config *new_config)
+{
+    return strcmp(old_config->interface, new_config->interface) != 0 ||
+           old_config->bitrate != new_config->bitrate ||
+           old_config->restart_ms != new_config->restart_ms;
+}
+
+static bool mqtt_config_changed(
+    const struct mqtt_config *old_config,
+    const struct mqtt_config *new_config)
+{
+    return strcmp(old_config->host, new_config->host) != 0 ||
+           strcmp(old_config->client_id, new_config->client_id) != 0 ||
+           strcmp(old_config->topic_command, new_config->topic_command) != 0 ||
+           strcmp(old_config->topic_publish, new_config->topic_publish) != 0 ||
+           old_config->port != new_config->port ||
+           old_config->keepalive != new_config->keepalive ||
+           old_config->topic_id_format != new_config->topic_id_format ||
+           old_config->payload_format != new_config->payload_format;
+}
+
 static int app_reload(struct app_config *config)
 {
+    struct app_config old_config;
     struct app_config new_config;
+    struct timespec now;
+    bool can_changed;
+    bool mqtt_changed;
+    bool can_attempted = false;
+    bool mqtt_attempted = false;
+    int result = -1;
 
     if (config == NULL)
         return -1;
 
     if (config_load(&new_config) < 0) {
-        log_error(
-            "Neue Konfiguration ist ungültig; "
-            "bisherige Konfiguration bleibt aktiv");
+        log_error("Neue Konfiguration ist ungültig; bisherige bleibt aktiv");
         return -1;
     }
 
-    /*
-     * to do:
-     *
-     * - Änderungen vergleichen
-     * - CAN gegebenenfalls neu initialisieren
-     * - MQTT gegebenenfalls neu verbinden
-     *
-     * Erst nach erfolgreicher Anwendung wird die neue Konfiguration
-     * übernommen.
-     */
+    old_config = *config;
+    can_changed = can_config_changed(&old_config.can, &new_config.can);
+    mqtt_changed = mqtt_config_changed(&old_config.mqtt, &new_config.mqtt);
 
-    if (log_set_level(new_config.daemon.loglevel) < 0) {
-        log_error(
-            "Neues Log-Level ist ungültig; "
-            "bisherige Konfiguration bleibt aktiv");
-        return -1;
+    if (!can_changed && !mqtt_changed &&
+        old_config.daemon.loglevel == new_config.daemon.loglevel)
+        return 0;
+
+    /* MQTT behält einen Zeiger auf config->mqtt. Vor dem Ändern
+     * der aktiven Konfiguration muss der alte Client geschlossen sein. */
+    if (can_changed) {
+        can_attempted = true;
+        can_close();
+        if (can_init(&new_config.can) < 0)
+            goto rollback;
     }
+
+    if (mqtt_changed) {
+        mqtt_attempted = true;
+        mqtt_close();
+        config->mqtt = new_config.mqtt;
+        if (mqtt_init(&config->mqtt) < 0)
+            goto rollback;
+    }
+
+    if (can_changed && clock_gettime(CLOCK_MONOTONIC, &now) < 0)
+        goto rollback;
+
+    if (log_set_level(new_config.daemon.loglevel) < 0)
+        goto rollback;
 
     *config = new_config;
-    
-    log_info("Konfiguration neu geladen");
+    if (can_changed) {
+        last_can_rx_time = now;
+        can_bus_timeout_count = 0U;
+        can_bus_state = CAN_BUS_RECOVERING;
+    }
 
+    log_info("Konfiguration neu geladen");
     return 0;
+
+rollback:
+    log_error("Neue Konfiguration konnte nicht angewendet werden; stelle alte wieder her");
+    if (mqtt_attempted)
+        mqtt_close();
+    if (can_attempted)
+        can_close();
+
+    *config = old_config;
+    log_set_level(config->daemon.loglevel);
+
+    if (can_attempted) {
+        if (can_init(&config->can) < 0) {
+            log_error("Alte CAN-Konfiguration konnte nicht wiederhergestellt werden");
+            can_bus_state = CAN_BUS_FAILED;
+            can_bus_timeout_count = CAN_RESTART_TIMEOUT_COUNT;
+        } else {
+            can_bus_state = CAN_BUS_RECOVERING;
+            can_bus_timeout_count = 0U;
+        }
+        if (clock_gettime(CLOCK_MONOTONIC, &now) == 0)
+            last_can_rx_time = now;
+    }
+
+    if (mqtt_attempted && mqtt_init(&config->mqtt) < 0) {
+        log_error("Alte MQTT-Konfiguration konnte nicht wiederhergestellt werden");
+        result = -2;
+    }
+
+    return result;
 }
 
 
@@ -175,7 +251,8 @@ static int app_run(struct app_config *config)
         
         if (signals_reload_requested()) {
             signals_clear_reload();
-            app_reload(config);
+            if (app_reload(config) == -2)
+                return -1;
         }
 
         usleep(10000U);
