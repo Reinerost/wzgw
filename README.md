@@ -24,6 +24,7 @@ The software was developed for **OpenWrt** and runs as a background daemon. Its 
 * Low CPU and memory requirements
 * No CAN FD
 * Standard 11-bit CAN identifiers
+* Optional LuCI configuration interface (`luci-app-wzgw`)
 
 ## Hardware
 
@@ -36,6 +37,24 @@ WZGW was developed and tested with:
 * Classic CAN bus
 
 The MCP2515 is connected through SPI and is exposed by the Linux kernel as a SocketCAN interface, normally `can0`.
+
+### CAN Hardware Setup
+
+Before using WZGW, a working SocketCAN interface must be
+available on the target system.
+
+Depending on the hardware, this may require installation
+of the appropriate kernel modules and modification of
+the device tree (DTS/DTB).
+
+Instructions for setting up CAN hardware under OpenWrt
+can be found in the following OpenWrt article:
+
+[CAN Bus Setup under OpenWrt](https://openwrt.org/docs/techref/hardware/can)
+
+Once the CAN interface is available, WZGW automatically
+handles its initialization, bitrate configuration,
+bus monitoring and error recovery.
 
 ## Software Requirements
 
