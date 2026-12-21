@@ -14,7 +14,11 @@ The software was developed for **OpenWrt** and runs as a background daemon. Its 
 * Automatic MQTT reconnection with retry scheduling based on a monotonic clock
 * CAN bus monitoring
 * Automatic CAN interface recovery with repeated recovery attempts
-* Configuration reload using `SIGHUP` (not all interface settings are reapplied at runtime)
+* Runtime configuration reload using `SIGHUP` without restarting the daemon
+* Selective reinitialization of CAN and MQTT when their configuration changes
+* Runtime log level adjustment without interrupting CAN or MQTT communication
+* Rollback to the previous active configuration if reinitialization fails
+* Automatic configuration reload through OpenWrt procd triggers
 * Configurable hexadecimal or decimal CAN identifiers
 * Configurable hexadecimal or decimal payload representation
 * Low CPU and memory requirements
@@ -52,19 +56,19 @@ CAN interface configuration uses the Linux rtnetlink API directly and does not r
 
 Prebuilt IPK packages and their SHA256 checksums are available in the [packages](packages/) directory.
 
-Version 1.0.1-r1 was successfully built using the official OpenWrt 24.10.8 SDK for `sunxi/cortexa7` (`arm_cortex-a7_neon-vfpv4`). Runtime validation on this release is still pending.
+Version 1.0.2-r1 was successfully built using the official OpenWrt 24.10.8 SDK for `sunxi/cortexa7` (`arm_cortex-a7_neon-vfpv4`) and tested on an Orange Pi Zero running OpenWrt 24.10.8.
 
 Download the IPK and its corresponding checksum file, then verify the package on the development computer:
 
 ```sh
-sha256sum -c wzgw_1.0.1-r1_arm_cortex-a7_neon-vfpv4.ipk.sha256
+sha256sum -c wzgw_1.0.2-r1_arm_cortex-a7_neon-vfpv4.ipk.sha256
 ```
 
 Copy the IPK to the target system and install it:
 
 ```sh
 opkg update
-opkg install /tmp/wzgw_1.0.1-r1_arm_cortex-a7_neon-vfpv4.ipk
+opkg install /tmp/wzgw_1.0.2-r1_arm_cortex-a7_neon-vfpv4.ipk
 ```
 
 Use package repositories matching the installed OpenWrt release, particularly for kernel module dependencies. The CAN controller must also be enabled in the target device tree.
@@ -90,6 +94,31 @@ find bin/ -name 'wzgw*.ipk'
 ```
 
 The package Makefile uses the source files and configuration files from the repository's `openwrt/` directory. No machine-specific source path is required.
+
+## Configuration Reload
+
+WZGW reads its configuration from `/etc/config/wzgw`.
+
+After changing and committing the UCI configuration, the running daemon can reload its configuration without a process restart:
+
+```sh
+/etc/init.d/wzgw reload
+```
+
+Alternatively, the daemon can be instructed to reload its configuration by sending a `SIGHUP` signal.
+
+Only affected components are reinitialized:
+
+* Changes to the log level are applied immediately.
+* Changes to CAN settings reinitialize the CAN interface.
+* Changes to MQTT settings reinitialize the MQTT client.
+* Unchanged components remain active.
+
+If reinitialization fails, WZGW attempts to restore the previous active configuration. Asynchronous MQTT connection failures are handled by the automatic reconnection mechanism.
+
+Note that rollback does not modify the stored UCI configuration. Invalid settings must be corrected manually.
+
+The OpenWrt init script registers a procd configuration reload trigger, allowing automatic reloads through `reload_config` and LuCI configuration change events.
 
 ## System Overview
 
@@ -119,6 +148,18 @@ The package Makefile uses the source files and configuration files from the repo
 
 
 ## Version History
+
+### 1.0.2
+
+* Implement selective runtime configuration reload.
+* Apply log level changes without interrupting communication.
+* Reinitialize CAN and MQTT independently when required.
+* Add rollback handling for failed configuration changes.
+* Validate the CAN interface hardware type before changing interface settings.
+* Improve MQTT initialization error handling and cleanup.
+* Correct SIGHUP delivery through the OpenWrt init script.
+* Add a procd configuration reload trigger.
+* Validate runtime operation on OpenWrt 24.10.8.
 
 ### 1.0.1
 
